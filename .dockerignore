@@ -1,0 +1,11 @@
+.git
+.gitignore
+.env
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.http_jobs/
+pdf_attachments/
+.codegraph/
+.omo/

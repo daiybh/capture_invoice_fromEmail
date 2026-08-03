@@ -1,3 +1,6 @@
 pdf_attachments/
 pdf_attachments11/
 .env
+.http_jobs/
+.omo/
+__pycache__/

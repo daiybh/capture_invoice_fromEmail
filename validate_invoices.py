@@ -8,6 +8,9 @@ except ImportError:
     print("需要安装 PyPDF2: pip install PyPDF2")
     exit(1)
 
+
+PDF_DIR = 'pdf_attachments'
+
 def is_standard_invoice(pdf_path):
     """
     检查 PDF 是否是标准发票
@@ -27,8 +30,6 @@ def is_standard_invoice(pdf_path):
         
         # 转换为小写以便查找
         text_lower = text.lower()
-
-        print(text_lower)
         
         # 检查关键字
         required_keywords = [
@@ -77,13 +78,17 @@ def is_standard_invoice(pdf_path):
         return False, f"无法读取PDF: {str(e)}"
 
 
-def main():
-    pdf_dir = 'pdf_attachments'
+def validate_invoices(pdf_dir=PDF_DIR):
     unuseful_dir = os.path.join(pdf_dir, 'unuseful')
     
     if not os.path.exists(pdf_dir):
-        print(f"目录 {pdf_dir} 不存在")
-        return
+        return {
+            'valid_count': 0,
+            'invalid_count': 0,
+            'valid_files': [],
+            'moved_files': [],
+            'errors': [f"目录 {pdf_dir} 不存在"],
+        }
     
     # 创建 unuseful 文件夹
     if not os.path.exists(unuseful_dir):
@@ -92,14 +97,22 @@ def main():
     pdf_files = list(Path(pdf_dir).glob('*.pdf'))
     
     if not pdf_files:
-        print("没有找到 PDF 文件")
-        return
+        return {
+            'valid_count': 0,
+            'invalid_count': 0,
+            'valid_files': [],
+            'moved_files': [],
+            'errors': ["没有找到 PDF 文件"],
+        }
     
     print(f"找到 {len(pdf_files)} 个 PDF 文件")
     print("=" * 60)
     
     valid_count = 0
     invalid_count = 0
+    valid_files = []
+    moved_files = []
+    errors = []
     
     for pdf_file in pdf_files:
         is_valid, reason = is_standard_invoice(str(pdf_file))
@@ -107,19 +120,39 @@ def main():
         if is_valid:
             print(f"✓ {pdf_file.name} - 有效发票")
             valid_count += 1
+            valid_files.append(str(pdf_file))
         else:
             print(f"✗ {pdf_file.name} - 无效 ({reason})")
             # 移动无效的发票到 unuseful 文件夹
             try:
                 import shutil
-                shutil.move(str(pdf_file), os.path.join(unuseful_dir, pdf_file.name))
+                target_path = os.path.join(unuseful_dir, pdf_file.name)
+                shutil.move(str(pdf_file), target_path)
                 print(f"  已移动到 unuseful 文件夹")
                 invalid_count += 1
+                moved_files.append(target_path)
             except Exception as e:
                 print(f"  移动失败: {str(e)}")
+                errors.append(f"移动失败 {pdf_file.name}: {str(e)}")
     
     print("=" * 60)
     print(f"统计: 有效发票 {valid_count} 个, 已删除 {invalid_count} 个")
+
+    return {
+        'valid_count': valid_count,
+        'invalid_count': invalid_count,
+        'valid_files': valid_files,
+        'moved_files': moved_files,
+        'errors': errors,
+    }
+
+
+def main():
+    result = validate_invoices()
+    if result['errors']:
+        print("存在错误:")
+        for error in result['errors']:
+            print(error)
 
 
 if __name__ == '__main__':

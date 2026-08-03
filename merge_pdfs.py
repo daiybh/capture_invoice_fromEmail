@@ -9,6 +9,9 @@ except ImportError:
     exit(1)
 
 
+PDF_DIR = 'pdf_attachments'
+
+
 def merge_pdfs_to_file(pdf_paths, output_path):
     """
     将多个PDF合并到一个文件中
@@ -78,13 +81,17 @@ def merge_pdfs_to_file(pdf_paths, output_path):
         return False, f"合并失败: {str(e)}"
 
 
-def main():
-    pdf_dir = 'pdf_attachments'
+def merge_all_pdfs(pdf_dir=PDF_DIR, output_filename='merged.pdf'):
     output_dir = os.path.join(pdf_dir, 'merged')
     
     if not os.path.exists(pdf_dir):
-        print(f"目录 {pdf_dir} 不存在")
-        return
+        return {
+            'success': False,
+            'output_path': None,
+            'pdf_count': 0,
+            'page_count': 0,
+            'message': f"目录 {pdf_dir} 不存在",
+        }
     
     # 创建输出目录
     if not os.path.exists(output_dir):
@@ -93,26 +100,43 @@ def main():
     pdf_files = sorted([str(p) for p in Path(pdf_dir).glob('*.pdf')])
     
     if not pdf_files:
-        print("没有找到 PDF 文件")
-        return
+        return {
+            'success': False,
+            'output_path': None,
+            'pdf_count': 0,
+            'page_count': 0,
+            'message': "没有找到 PDF 文件",
+        }
     
     print(f"找到 {len(pdf_files)} 个 PDF 文件")
     print("=" * 60)
     
     # 直接合并所有PDF到一个文件
-    output_path = os.path.join(output_dir, 'merged.pdf')
+    output_path = os.path.join(output_dir, output_filename)
     
     is_valid, reason = merge_pdfs_to_file(pdf_files, output_path)
+    page_count = len(pdf_files) // 2
+    if len(pdf_files) % 2 == 1:
+        page_count += 1
     
     if is_valid:
-        num_pages = len(pdf_files) // 2
-        if len(pdf_files) % 2 == 1:
-            num_pages += 1
         print("\n" + "=" * 60)
-        print(f"✓ 完成: {len(pdf_files)} 个 PDF 已合并为 merged.pdf")
-        print(f"  输出页数: {num_pages} 页")
-    else:
-        print(f"\n✗ {reason}")
+        print(f"✓ 完成: {len(pdf_files)} 个 PDF 已合并为 {output_filename}")
+        print(f"  输出页数: {page_count} 页")
+
+    return {
+        'success': is_valid,
+        'output_path': output_path if is_valid else None,
+        'pdf_count': len(pdf_files),
+        'page_count': page_count if is_valid else 0,
+        'message': "合并成功" if is_valid else reason,
+    }
+
+
+def main():
+    result = merge_all_pdfs()
+    if not result['success']:
+        print(f"\n✗ {result['message']}")
 
 
 if __name__ == '__main__':
