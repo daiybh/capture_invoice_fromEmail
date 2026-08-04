@@ -262,6 +262,7 @@ HTML_PAGE = """<!DOCTYPE html>
             <button id="pickDownloadDirButton" type="button">选择本地保存目录</button>
             <div class="pill" id="downloadDirLabel">未选择目录</div>
           </div>
+          <p class="caption" id="downloadFallbackHint" style="display:none;">当前浏览器不支持本地目录写入。你仍然可以下载邮件附件，然后在下方“结果文件”里逐个点击保存。</p>
           <button data-action="download">开始下载 PDF</button>
         </div>
 
@@ -272,6 +273,10 @@ HTML_PAGE = """<!DOCTYPE html>
             <button id="pickValidateDirButton" type="button">选择待校验目录</button>
             <div class="pill" id="validateDirLabel">未选择目录</div>
           </div>
+          <label class="field" id="validateFileField" style="display:none;">
+            <span>或直接选择 PDF 文件</span>
+            <input id="validateFileInput" type="file" accept=".pdf,application/pdf" multiple>
+          </label>
           <button data-action="validate">校验并整理</button>
         </div>
 
@@ -282,6 +287,10 @@ HTML_PAGE = """<!DOCTYPE html>
             <button id="pickMergeDirButton" type="button">选择待合并目录</button>
             <div class="pill" id="mergeDirLabel">未选择目录</div>
           </div>
+          <label class="field" id="mergeFileField" style="display:none;">
+            <span>或直接选择 PDF 文件</span>
+            <input id="mergeFileInput" type="file" accept=".pdf,application/pdf" multiple>
+          </label>
           <label class="field">
             <span>输出文件名</span>
             <input id="mergeOutputFilename" value="merged.pdf" placeholder="例如：2026-08.pdf">
@@ -296,6 +305,11 @@ HTML_PAGE = """<!DOCTYPE html>
         <h2>运行日志</h2>
         <p class="caption">服务端日志、返回结果，以及本地文件写入状态都会显示在这里。</p>
         <pre id="logOutput">等待操作...</pre>
+        <h2 style="margin-top:18px;">结果文件</h2>
+        <p class="caption">如果当前浏览器不能直接写本地目录，可以从这里手动下载结果文件。</p>
+        <ul class="preview-list" id="resultLinks">
+          <li>暂无结果文件</li>
+        </ul>
       </section>
     </section>
 
@@ -317,6 +331,7 @@ HTML_PAGE = """<!DOCTYPE html>
     const statusText = document.getElementById('statusText');
     const logOutput = document.getElementById('logOutput');
     const previewList = document.getElementById('previewList');
+    const resultLinks = document.getElementById('resultLinks');
     const buttons = Array.from(document.querySelectorAll('button[data-action]'));
 
     const state = {
@@ -330,6 +345,10 @@ HTML_PAGE = """<!DOCTYPE html>
 
     function supportsFsAccess() {
       return typeof window.showDirectoryPicker === 'function';
+    }
+
+    function supportsFallbackFileSelection() {
+      return true;
     }
 
     function isUserAbort(error) {
@@ -434,6 +453,23 @@ HTML_PAGE = """<!DOCTYPE html>
         .join('');
     }
 
+    function renderResultLinks(items, title) {
+      if (!Array.isArray(items) || !items.length) {
+        resultLinks.innerHTML = '<li>暂无结果文件</li>';
+        return;
+      }
+
+      resultLinks.innerHTML = [`<li><strong>${title}</strong></li>`]
+        .concat(items.map((item) => `<li><a href="/files?path=${encodeURIComponent(item.path)}" target="_blank" rel="noreferrer">${item.name}</a></li>`))
+        .join('');
+    }
+
+    function normalizeSelectedFiles(fileList) {
+      return Array.from(fileList || [])
+        .filter((file) => file.name.toLowerCase().endsWith('.pdf'))
+        .map((file) => ({ name: file.name, file }));
+    }
+
     function appendLog(message) {
       const current = logOutput.textContent && logOutput.textContent !== '等待操作...'
         ? `${logOutput.textContent}\n\n`
@@ -444,7 +480,7 @@ HTML_PAGE = """<!DOCTYPE html>
     async function buildFormData(fileEntries) {
       const formData = new FormData();
       for (const entry of fileEntries) {
-        const file = await entry.handle.getFile();
+        const file = entry.file || await entry.handle.getFile();
         formData.append('files', file, entry.name);
       }
       return formData;
@@ -510,65 +546,95 @@ HTML_PAGE = """<!DOCTYPE html>
     }
 
     async function runDownload() {
-      if (!state.downloadDirHandle) {
-        throw new Error('请先选择本地保存目录');
-      }
-
       const data = await postJson('/api/download', {});
-      for (const item of data.result.downloaded_files) {
-        const blob = await fetchFileBlob(item.path);
-        await writeBlobToDirectory(state.downloadDirHandle, item.name, blob);
-      }
+      renderResultLinks(data.result.downloaded_files || [], '下载得到的 PDF');
 
-      state.downloadFiles = await listTopLevelPdfs(state.downloadDirHandle);
-      document.getElementById('downloadCount').textContent = state.downloadFiles.length;
+      if (supportsFsAccess()) {
+        if (!state.downloadDirHandle) {
+          throw new Error('请先选择本地保存目录');
+        }
+
+        for (const item of data.result.downloaded_files) {
+          const blob = await fetchFileBlob(item.path);
+          await writeBlobToDirectory(state.downloadDirHandle, item.name, blob);
+        }
+
+        state.downloadFiles = await listTopLevelPdfs(state.downloadDirHandle);
+        document.getElementById('downloadCount').textContent = state.downloadFiles.length;
+        statusText.textContent = `下载完成，已写入 ${data.result.downloaded_count} 个 PDF 到本地目录`;
+      } else {
+        statusText.textContent = `下载完成，共 ${data.result.downloaded_count} 个 PDF，可在“结果文件”中手动下载`;
+      }
       logOutput.textContent = `${data.logs || '无额外输出'}\n\n结果:\n${stringifyResult(data.result)}`;
-      statusText.textContent = `下载完成，已写入 ${data.result.downloaded_count} 个 PDF 到本地目录`;
     }
 
     async function runValidate() {
-      if (!state.validateDirHandle) {
-        throw new Error('请先选择待校验目录');
-      }
-      if (!state.validateFiles.length) {
-        throw new Error('所选目录中没有 PDF');
+      if (supportsFsAccess()) {
+        if (!state.validateDirHandle) {
+          throw new Error('请先选择待校验目录');
+        }
+      } else if (!state.validateFiles.length) {
+        throw new Error('请先选择待校验的 PDF 文件');
       }
 
       const formData = await buildFormData(state.validateFiles);
       const data = await postFormData('/api/validate-local', formData);
       const invalidNames = data.result.invalid_names || [];
-      for (const fileName of invalidNames) {
-        await moveFileToSubdirectory(state.validateDirHandle, fileName, 'unuseful');
-      }
 
-      state.validateFiles = await listTopLevelPdfs(state.validateDirHandle);
-      document.getElementById('validateCount').textContent = state.validateFiles.length;
-      renderPreview(state.validateFiles, `待校验目录: ${state.validateDirHandle.name}`);
+      if (supportsFsAccess()) {
+        for (const fileName of invalidNames) {
+          await moveFileToSubdirectory(state.validateDirHandle, fileName, 'unuseful');
+        }
+
+        state.validateFiles = await listTopLevelPdfs(state.validateDirHandle);
+        document.getElementById('validateCount').textContent = state.validateFiles.length;
+        renderPreview(state.validateFiles, `待校验目录: ${state.validateDirHandle.name}`);
+        statusText.textContent = `校验完成，已在本地目录中移动 ${invalidNames.length} 个无效 PDF`;
+      } else {
+        renderResultLinks([], '结果文件');
+        renderPreview(state.validateFiles, `待校验文件: 共 ${state.validateFiles.length} 个`);
+        statusText.textContent = `校验完成，无效 PDF ${invalidNames.length} 个；详情见日志区`;
+      }
       logOutput.textContent = `${data.logs || '无额外输出'}\n\n结果:\n${stringifyResult(data.result)}`;
-      statusText.textContent = `校验完成，已在本地目录中移动 ${invalidNames.length} 个无效 PDF`;
     }
 
     async function runMerge() {
-      if (!state.mergeDirHandle) {
-        throw new Error('请先选择待合并目录');
-      }
-      if (!state.mergeFiles.length) {
-        throw new Error('所选目录中没有 PDF');
+      if (supportsFsAccess()) {
+        if (!state.mergeDirHandle) {
+          throw new Error('请先选择待合并目录');
+        }
+      } else if (!state.mergeFiles.length) {
+        throw new Error('请先选择待合并的 PDF 文件');
       }
 
       const formData = await buildFormData(state.mergeFiles);
       formData.append('outputFilename', document.getElementById('mergeOutputFilename').value.trim() || 'merged.pdf');
       const data = await postFormData('/api/merge-local', formData);
+      const invalidNames = data.result.invalid_names || [];
       const outputFile = data.result.output_file && data.result.output_file[0];
       if (!outputFile) {
         throw new Error('服务端没有返回合并结果文件');
       }
 
-      const blob = await fetchFileBlob(outputFile.path);
-      const mergedDir = await ensureSubdirectory(state.mergeDirHandle, 'merged');
-      await writeBlobToDirectory(mergedDir, outputFile.name, blob);
+      renderResultLinks(data.result.output_file || [], '合并输出文件');
+
+      if (supportsFsAccess()) {
+        for (const fileName of invalidNames) {
+          await moveFileToSubdirectory(state.mergeDirHandle, fileName, 'unuseful');
+        }
+
+        const blob = await fetchFileBlob(outputFile.path);
+        const mergedDir = await ensureSubdirectory(state.mergeDirHandle, 'merged');
+        await writeBlobToDirectory(mergedDir, outputFile.name, blob);
+        state.mergeFiles = await listTopLevelPdfs(state.mergeDirHandle);
+        document.getElementById('mergeCount').textContent = state.mergeFiles.length;
+        renderPreview(state.mergeFiles, `待合并目录: ${state.mergeDirHandle.name}`);
+        statusText.textContent = `已先校验再合并；无效 PDF ${invalidNames.length} 个已移入 unuseful，合并结果已写入 ${state.mergeDirHandle.name}/merged/${outputFile.name}`;
+      } else {
+        statusText.textContent = `已先校验再合并；无效 PDF ${invalidNames.length} 个，合并结果请在“结果文件”中下载 ${outputFile.name}`;
+      }
+
       logOutput.textContent = `${data.logs || '无额外输出'}\n\n结果:\n${stringifyResult(data.result)}`;
-      statusText.textContent = `合并完成，结果已写入本地目录 ${state.mergeDirHandle.name}/merged/${outputFile.name}`;
     }
 
     async function runAction(action) {
@@ -633,8 +699,33 @@ HTML_PAGE = """<!DOCTYPE html>
       button.addEventListener('click', () => runAction(button.dataset.action));
     });
 
+    document.getElementById('validateFileInput').addEventListener('change', (event) => {
+      state.validateFiles = normalizeSelectedFiles(event.target.files);
+      document.getElementById('validateCount').textContent = state.validateFiles.length;
+      document.getElementById('validateDirLabel').textContent = `已选择 ${state.validateFiles.length} 个文件`;
+      renderPreview(state.validateFiles, '待校验文件');
+      appendLog(`已选择待校验文件: ${state.validateFiles.length} 个 PDF`);
+    });
+
+    document.getElementById('mergeFileInput').addEventListener('change', (event) => {
+      state.mergeFiles = normalizeSelectedFiles(event.target.files);
+      document.getElementById('mergeCount').textContent = state.mergeFiles.length;
+      document.getElementById('mergeDirLabel').textContent = `已选择 ${state.mergeFiles.length} 个文件`;
+      renderPreview(state.mergeFiles, '待合并文件');
+      appendLog(`已选择待合并文件: ${state.mergeFiles.length} 个 PDF`);
+    });
+
     if (!supportsFsAccess()) {
-      statusText.textContent = '当前浏览器不支持本地目录读写，请使用新版 Edge 或 Chrome 打开';
+      document.getElementById('downloadFallbackHint').style.display = 'block';
+      document.getElementById('validateFileField').style.display = 'grid';
+      document.getElementById('mergeFileField').style.display = 'grid';
+      document.getElementById('pickDownloadDirButton').style.display = 'none';
+      document.getElementById('pickValidateDirButton').style.display = 'none';
+      document.getElementById('pickMergeDirButton').style.display = 'none';
+      document.getElementById('downloadDirLabel').textContent = '将通过结果链接下载';
+      document.getElementById('validateDirLabel').textContent = '请直接选择 PDF 文件';
+      document.getElementById('mergeDirLabel').textContent = '请直接选择 PDF 文件';
+      statusText.textContent = '当前浏览器不支持本地目录读写，已切换到文件上传模式';
     }
   </script>
 </body>
@@ -786,11 +877,22 @@ class InvoiceHandler(SimpleHTTPRequestHandler):
         output_filename = str(fields.get('outputFilename', 'merged.pdf')).strip() or 'merged.pdf'
         job_dir = create_job_dir('merge_')
         save_uploaded_files(files, job_dir)
-        result, logs = run_action(
+        validation_result, validation_logs = run_action(lambda: validate_invoices(pdf_dir=str(job_dir)))
+        invalid_names = [Path(item).name for item in validation_result.get('moved_files', [])]
+        result, merge_logs = run_action(
             lambda: merge_all_pdfs(pdf_dir=str(job_dir), output_filename=output_filename)
         )
+        result['invalid_names'] = invalid_names
+        result['validation'] = {
+            'valid_count': validation_result.get('valid_count', 0),
+            'invalid_count': validation_result.get('invalid_count', 0),
+            'errors': validation_result.get('errors', []),
+        }
         result['output_file'] = make_file_links([result['output_path']]) if result.get('output_path') else []
-        self._send_json({'ok': True, 'result': result, 'logs': logs})
+        combined_logs = validation_logs
+        if merge_logs:
+            combined_logs = f"{combined_logs}\n{merge_logs}" if combined_logs else merge_logs
+        self._send_json({'ok': True, 'result': result, 'logs': combined_logs})
 
     def _read_request_payload(self):
         content_length = int(self.headers.get('Content-Length', '0'))
